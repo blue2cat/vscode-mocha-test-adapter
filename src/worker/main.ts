@@ -9,7 +9,7 @@ import { WorkerArgs, ErrorInfo, NetworkOptions } from 'vscode-test-adapter-remot
 import { patchMocha } from './patchMocha';
 import { processTests } from './processTests';
 import ReporterFactory from './reporter';
-import { fileExists } from '../util';
+import { fileExists, requireMochaFile, unwrapDefaultExport } from '../util';
 
 export default (async () => {
 
@@ -77,19 +77,22 @@ async function execute(args: WorkerArgs, sendMessage: (message: any) => Promise<
 
 		const mochaPath = args.mochaPath ? args.mochaPath : path.dirname(require.resolve('mocha'));
 		if (args.logEnabled) sendMessage(`Using the mocha package at ${mochaPath}`);
-		const Mocha: typeof import('mocha') = require(mochaPath);
+		// Starting with Mocha 12, the package is published as an ES module, so requiring it
+		// returns a namespace object with the Mocha class under `.default` instead of the
+		// class itself (as was the case for the CommonJS versions of Mocha).
+		const Mocha: typeof import('mocha') = unwrapDefaultExport(require(mochaPath));
 
 		let requireOrImport: ((file: string) => Promise<any>) | undefined;
 		if (args.esmLoader) {
-			let esmUtilsPath = path.join(mochaPath, 'lib/nodejs/esm-utils.js');
-			if (await fileExists(esmUtilsPath)) {
-				const esmUtils = require(esmUtilsPath);
-				requireOrImport = esmUtils.requireOrImport;
-			}
-			esmUtilsPath = path.join(mochaPath, 'lib/esm-utils.js');
-			if (await fileExists(esmUtilsPath)) {
-				const esmUtils = require(esmUtilsPath);
-				requireOrImport = esmUtils.requireOrImport;
+			// Mocha <12 uses `lib/nodejs/esm-utils.js` (or, in even older versions, `lib/esm-utils.js`).
+			// Mocha 12+ renamed this file to `lib/nodejs/esm-utils.cjs` because the package itself
+			// became an ES module.
+			for (const relativePath of [ 'lib/nodejs/esm-utils.js', 'lib/nodejs/esm-utils.cjs', 'lib/esm-utils.js' ]) {
+				const esmUtilsPath = path.join(mochaPath, relativePath);
+				if (await fileExists(esmUtilsPath)) {
+					const esmUtils = require(esmUtilsPath);
+					requireOrImport = esmUtils.requireOrImport;
+				}
 			}
 		}
 
@@ -185,7 +188,7 @@ async function execute(args: WorkerArgs, sendMessage: (message: any) => Promise<
 
 		} else {
 
-			const stringify: (obj: any) => string = require(`${mochaPath}/lib/utils`).stringify;
+			const stringify: (obj: any) => string = requireMochaFile(mochaPath, 'lib/utils').stringify;
 			const regExp = new RegExp('^(' + args.tests!.map(RegExEscape).join('|') + ')$');
 			mocha.grep(regExp);
 			mocha.reporter(<any>ReporterFactory(sendMessage, stringify, sourceMapSupportEnabled, useBaseDir ? args.cwd : undefined));
